@@ -1,0 +1,197 @@
+# PersonaForge — Architecture Walkthrough: Talking Points
+
+---
+
+## 1. Overview
+
+**What to say:**
+PersonaForge is an AI-powered simulation platform that lets people practice real-world conversations — like sales calls or coaching sessions — with realistic AI personas, and then get scored feedback on how they did.
+
+**Extra points:**
+- Think of it like a flight simulator, but for human conversations. Instead of risking a real client interaction, you rehearse with an AI that behaves like the real person.
+- The platform is fully adaptive — it watches how well you're doing in real time and adjusts the difficulty up or down accordingly.
+- It's designed for teams and organizations, not just individual users — so managers can assign practice scenarios and track their team's improvement over time.
+
+---
+
+## 2. High-Level Architecture (Four-Layer Design)
+
+**What to say:**
+The system is split into four clean layers: the Frontend that users interact with, the API Gateway that handles all communication, an Agent Layer where the AI magic happens, and a Data Layer for storing everything.
+
+**Extra points:**
+- Each layer has a single responsibility, which makes it easier to scale or replace one layer without breaking the others.
+- The four-layer design also means security can be enforced at the API Gateway before any request ever reaches the AI or the database.
+- The Agent Layer is the most unique part — it's not just one AI model, it's a team of specialized AI agents working together, each doing a specific job.
+
+---
+
+## 3. Frontend Architecture
+
+**What to say:**
+The frontend is a React single-page app built with TypeScript, styled with Tailwind CSS, using Radix UI for accessible components and Zustand for state management.
+
+**Extra points:**
+- React 18 is specifically chosen here because it supports streaming — meaning the AI's response can appear word-by-word in real time, just like ChatGPT. This makes the experience feel live and natural rather than waiting for a full block of text.
+- There are five main views — the Dashboard, Session Workspace, Feedback Report, Manager Analytics, and Admin Console. Each serves a different user type: learner, manager, and admin.
+- The streaming UX pattern is important to highlight: when a user sends a message, it goes through a WebSocket (not a regular HTTP call), which keeps a persistent two-way connection open so tokens can flow back instantly.
+- The typing indicator and smooth token-by-token reveal are small UX details that make the AI feel human and reduce perceived wait time significantly.
+
+---
+
+## 4. API Gateway
+
+**What to say:**
+The API Gateway is built with FastAPI in Python and handles all REST endpoints and WebSocket connections. It's responsible for authentication, request validation, and rate limiting.
+
+**Extra points:**
+- FastAPI was chosen because it's one of the fastest Python web frameworks, and it natively supports both REST and WebSocket — so we don't need two separate servers.
+- Every request and response is validated through Pydantic v2 schemas, which means malformed data gets rejected at the door before it can cause any downstream issues.
+- Authentication uses JWT tokens with a 15-minute expiry for access and 7-day refresh tokens — this is a security best practice so that even if a token is stolen, it becomes useless quickly.
+- Rate limiting is done per-tenant using a Redis sliding window, which means one heavy user or organization can't degrade the experience for everyone else.
+- The WebSocket protocol is event-driven: the client sends a "turn" event, and the server responds with a stream of individual token events followed by a "stream_end" event. This gives the UI very fine-grained control over how to render the response.
+
+---
+
+## 5. Agentic AI Design
+
+**What to say:**
+Rather than one AI model doing everything, PersonaForge uses five specialized agents orchestrated by a central controller. Each agent has a specific role and they hand off to each other based on the session state.
+
+**Extra points:**
+- The Orchestrator is like an air traffic controller — it manages the overall state machine of a session (from Init, to In-Session, to Evaluating, to Report Ready) and routes tasks to the right agent.
+- The Persona Agent is the one actually talking to the user. It maintains character consistency and injects realistic objections or questions based on the domain. It uses GPT-5 or Claude 4 for the highest quality output.
+- The Adaptation Agent is always watching silently. It detects signals like hedging language or filler words, and if the user seems too confident, it escalates the difficulty; if they're struggling, it backs off. This is what makes practice adaptive rather than static.
+- The Evaluation Agent works like an automated examiner. After the session it reads the full transcript against a rubric and outputs structured scores with specific citations — it points to exactly which part of the conversation led to a deduction.
+- The Safety Agent runs on every single input and output, not just occasionally. It's checking for abuse, harassment, and prompt injection attacks. The target is less than 0.1% false-negative rate, meaning almost nothing harmful gets through.
+- The LLM routing table is worth calling out: we're using different models for different jobs. Heavy dialogue uses GPT-5, lightweight analysis uses GPT-4o-mini. This keeps quality high while controlling cost to under $0.20 per 10-minute session.
+
+---
+
+## 6. Data Architecture
+
+**What to say:**
+The data layer uses Postgres as the primary database, Redis for caching and rate limiting, and S3-compatible object storage for transcripts and reports.
+
+**Extra points:**
+- The Postgres schema is designed around multi-tenancy from the start — every major table has an `org_id` column so data is always scoped to an organization.
+- Row-Level Security (RLS) in Postgres is a powerful feature: instead of filtering data in application code, the database itself enforces tenant isolation. Even if a bug bypasses the API, the DB won't serve data from the wrong tenant.
+- Redis is used for two things: caching session state so we don't hammer the database on every token, and enforcing rate limits per user. The TTLs are carefully set — session state lives for 24 hours, but the rate limit key resets every minute.
+- Transcripts and reports are stored in object storage (S3-compatible) rather than in the database. This is intentional — large blobs like full conversation transcripts don't belong in a relational database; they'd slow it down. Object storage is cheap, scalable, and purpose-built for this.
+- 7-year retention for transcripts and reports is specifically to meet compliance requirements (like SOX or GDPR audit trails) for enterprise customers.
+
+---
+
+## 7. Security Architecture
+
+**What to say:**
+Security is layered across authentication, authorization, tenant isolation, and data protection. The system is designed to meet enterprise compliance requirements including GDPR and SOC 2.
+
+**Extra points:**
+- MFA (multi-factor authentication) is mandatory for Enterprise tier users. It uses TOTP (Time-based One-Time Passwords) — the same standard as Google Authenticator.
+- The three RBAC roles — Learner, Manager, Admin — map directly to what each person needs to do. Learners practice, Managers assign and review, Admins manage the organization. No one gets more access than they need.
+- The JWT token design (RS256, 15-minute access) means the private signing key never leaves the auth server, and tokens can't be forged even if someone intercepts them.
+- TLS 1.3 in transit and AES-256 at rest are industry-standard encryption. These aren't nice-to-haves — they're baseline requirements for enterprise procurement and compliance sign-off.
+- GDPR compliance includes a right-to-erasure API — if a user requests their data be deleted, there's a defined endpoint and process for that, not a manual operation.
+- The SOC 2 Type II certification is on the roadmap for 6 months after GA — this is important for selling into large enterprises that require third-party security audits.
+
+---
+
+## 8. Observability Architecture
+
+**What to say:**
+Every service emits structured JSON logs with correlation IDs. There are dashboards for product metrics, AI quality metrics, cost, and safety — and alerting rules for critical events.
+
+**Extra points:**
+- Correlation IDs are key here — every log line for a single session shares the same ID, so you can trace exactly what happened across every service for any given user interaction.
+- The AI Quality metrics are unusual and worth highlighting. We're not just tracking uptime — we're tracking whether the AI is actually doing its job well. Persona realism score, rubric alignment accuracy, and adaptation trigger frequency are all measured.
+- The cost metrics are per-session and per-tenant, which lets us catch runaway usage early and do accurate per-customer billing attribution.
+- The alerting rules show the prioritization: Safety spikes and provider outages are Critical (page someone immediately), while cost anomalies and latency regressions are Warnings (investigate soon).
+- Logs have a two-tier retention: 30 days "hot" (instantly queryable) and 365 days "cold" (archived but accessible). This balances operational needs with storage cost.
+
+---
+
+## 9. CI/CD Pipeline
+
+**What to say:**
+The pipeline runs on GitHub Actions and covers linting, unit tests, integration tests, security scanning, Docker builds, and deployment — all the way from a code push to a live environment.
+
+**Extra points:**
+- Every merge to `develop` automatically deploys to staging. Every merge to `main` requires a manual approval gate before going to production — this is a critical safety mechanism to prevent accidental production deployments.
+- Security scanning with Trivy runs on every build, so vulnerabilities in container images or dependencies are caught before they ever reach an environment.
+- All three environments (Dev, Staging, Production) are defined as Infrastructure as Code using Terraform. This means any environment can be reproduced from scratch in minutes, and there's no "it works on my machine" problem.
+- Blue/green deployment means we maintain two identical production environments. Traffic switches instantly from old to new, and if something goes wrong, you swap back in seconds with zero downtime.
+- Database migrations run separately from application deployments and have rollback scripts tested in staging — this is where most production incidents come from, so treating it separately is a mature practice.
+
+---
+
+## 10. Non-Functional Requirements
+
+**What to say:**
+The platform targets under 2.5 seconds for the first token to appear, under 8 seconds for a full AI response, and 2,000 concurrent active sessions, with 99.9% uptime for paid tiers.
+
+**Extra points:**
+- The 2.5s first-token latency target is deliberately separate from the full response target. Because of streaming, users see text starting to appear in 2.5 seconds — the fact that the full response takes up to 8 seconds feels much shorter because something is happening on screen the whole time.
+- 2,000 concurrent sessions is the MVP target. Because session workers are stateless, scaling beyond that is just a matter of adding more workers behind the load balancer — no architectural changes needed.
+- The 99.9% uptime SLA translates to about 8.7 hours of allowed downtime per year — acceptable for a B2B SaaS product, and achievable with the HA design.
+
+---
+
+## 11. External Integrations
+
+**What to say:**
+The platform integrates with Razorpay for payments, Resend for transactional emails, and exposes a webhook system for enterprise customers to build their own integrations.
+
+**Extra points:**
+- Razorpay handles subscription billing, overage charges, and enterprise invoicing — this is significant because the three billing models (flat subscription, metered overage, enterprise invoice) require a payment provider that supports all three.
+- Webhooks are HMAC-SHA256 signed, which means customers can verify that a webhook actually came from PersonaForge and wasn't tampered with or forged.
+- Webhook delivery uses exponential backoff retries and a dead-letter queue — so if a customer's server is temporarily down, events aren't silently lost; they're retried and eventually flagged if undeliverable.
+
+---
+
+## 12. High Availability Design
+
+**What to say:**
+The system is built for resilience with stateless workers, multi-provider LLM fallback, Redis clustering, and graceful degradation behaviors for every major failure scenario.
+
+**Extra points:**
+- The multi-provider LLM fallback is critical: OpenAI is primary, Anthropic is secondary. If OpenAI has an incident (which has happened historically), sessions don't crash — they seamlessly switch to the fallback.
+- "Graceful degradation" means the system has explicit, designed behaviors for failure scenarios rather than just crashing. If Redis goes down, sessions fall back to Postgres. If the Evaluation Agent times out, a partial report is generated and completed asynchronously.
+- Feature flags backed by the database allow gradual rollout of new capabilities — instead of enabling something for 100% of users at once, you can roll it out to 5%, watch the metrics, and expand if it's healthy.
+
+---
+
+## 13. Scaling Considerations
+
+**What to say:**
+The API gateway and session workers are both stateless, which means horizontal scaling is straightforward. The database is designed for vertical scaling at MVP with a sharding strategy planned for Phase 2.
+
+**Extra points:**
+- "Stateless" is the key word here — workers don't hold any session data locally. Everything is in Redis or Postgres. This means adding 10 more workers is just spinning up containers — no coordination needed.
+- PgBouncer for database connection pooling is important at scale. Without it, each of 2,000 sessions trying to open its own DB connection would exhaust Postgres's connection limit very quickly.
+- The WebSocket target of 10,000 concurrent connections is handled at the infrastructure level, not in application code — the load balancer distributes connections across multiple API gateway instances.
+
+---
+
+## 14. Testing Strategy
+
+**What to say:**
+Testing covers unit tests, integration tests, and AI-specific evaluation tests. The AI testing is unique — it includes golden-set regression, human alignment checks, adversarial safety inputs, and realism scoring.
+
+**Extra points:**
+- The AI evaluation tests are not typical software tests — you can't just assert an exact output. Instead, the Evaluation Agent's scores are compared against a panel of human raters on 50 sessions per week, and the variance must stay under 15%.
+- The golden-set regression test (200 curated transcripts) is like a benchmark suite for AI quality. Every time the model or prompt changes, we re-run against these known transcripts to detect regressions before they reach users.
+- The safety regression test is zero-tolerance: 500 adversarial inputs, zero false-negatives allowed. This is tested continuously, not just at release time.
+- Load testing with k6 targets the specific thresholds in the NFRs — not just "does it work under load" but "does it specifically meet 2.5s p95 first-token latency under 2,000 concurrent sessions."
+
+---
+
+## 15. Component Inventory (Appendix)
+
+**What to say:**
+The appendix lists every component, its technology, its owner, and its dependencies — a single-page reference for the full system.
+
+**Extra points:**
+- The ownership model is clear: AI/ML Lead owns all five agents and the Orchestrator; Infra Lead owns the database, cache, storage, observability, and CI/CD; Backend Lead owns the API Gateway and payments; Frontend Lead owns the React app.
+- This ownership map is also a risk map — if the AI/ML Lead is unavailable, 5 of the 13 components have a knowledge gap. Worth identifying backup owners for each component.
+- The dependency column shows that everything ultimately depends on the API Gateway, which makes it the most critical component for availability and performance.
